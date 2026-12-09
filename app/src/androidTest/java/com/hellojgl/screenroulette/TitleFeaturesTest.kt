@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -85,7 +86,7 @@ class TitleFeaturesTest {
     }
 
     @Test
-    fun spinMenuAndMultipleFilmCollectionsUseSavedPreferences() {
+    fun spinSettingsAndMultipleFilmCollectionsUseSavedPreferences() {
         val context = IsolatedSettings(compose.activity)
         val preferences = context.getSharedPreferences("screenroulette_settings", Context.MODE_PRIVATE)
         preferences.edit().clear().commit()
@@ -95,16 +96,17 @@ class TitleFeaturesTest {
                 MaterialTheme { ScreenRouletteScreen(AppearanceMode.DARK, {}, catalog) }
             }
         }
-        var previous = 5
         for (quantity in listOf(1, 3, 10, 5)) {
-            compose.onNodeWithText("$previous per spin").performClick()
-            compose.onAllNodesWithText("$quantity per spin")[0].performClick()
-            compose.onNodeWithText("SPIN").performClick()
-            compose.onNodeWithText("$quantity titles").assertIsDisplayed()
+            compose.onNodeWithText("Settings").performClick()
+            compose.onNodeWithText("Recommendations per spin").assertIsDisplayed()
+            compose.onNodeWithText("$quantity").performClick()
+            compose.onNodeWithText("Back").performClick()
+            compose.onNodeWithContentDescription("Spin for new recommendations").performClick()
+            compose.onNodeWithText(if (quantity == 1) "1 / 1" else "1 of $quantity").assertIsDisplayed()
             assertEquals(quantity, preferences.getInt("spin_quantity", 0))
-            previous = quantity
+            compose.onNodeWithText("← Back").performClick()
         }
-        compose.onNodeWithText("Show Filters").performClick()
+        compose.onNodeWithText("Settings").performClick()
         compose.onNodeWithText("All Films").assertIsDisplayed()
         compose.onNodeWithText("Box Office").performClick()
         compose.onNodeWithText("Film Festivals").performClick()
@@ -160,7 +162,7 @@ class TitleFeaturesTest {
     }
 
     @Test
-    fun showFiltersOpensFullPageAndAppliesUsRRating() {
+    fun settingsPageShowsThemeAndFiltersAndAppliesUsRRating() {
         val context = IsolatedSettings(compose.activity)
         context.getSharedPreferences("screenroulette_settings", Context.MODE_PRIVATE)
             .edit().clear().commit()
@@ -170,8 +172,9 @@ class TitleFeaturesTest {
                 MaterialTheme { ScreenRouletteScreen(AppearanceMode.DARK, {}, catalog) }
             }
         }
-        compose.onNodeWithText("Show Filters").performClick()
-        compose.onNodeWithText("Discovery Filters").assertIsDisplayed()
+        compose.onNodeWithText("Settings").performClick()
+        compose.onNodeWithText("Black & Red").assertIsDisplayed()
+        compose.onNodeWithText("Filters").assertIsDisplayed()
         compose.onNodeWithText("R-rated only").assertIsDisplayed().performClick()
         compose.onNodeWithText("Apply Filters").performClick()
         compose.runOnIdle {

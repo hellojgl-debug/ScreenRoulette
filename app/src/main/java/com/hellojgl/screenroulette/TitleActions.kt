@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
@@ -89,7 +90,12 @@ internal fun ShareTitle(movie: Movie, category: ContentCategory, catalog: TitleC
 }
 
 @Composable
-internal fun TitleRatings(movie: Movie, category: ContentCategory, catalog: TitleCatalog) {
+internal fun TitleRatings(
+    movie: Movie,
+    category: ContentCategory,
+    catalog: TitleCatalog,
+    color: Color = MaterialTheme.colorScheme.onSurface
+) {
     var external by remember(movie.id, category, catalog) { mutableStateOf(ImdbInfo()) }
     LaunchedEffect(movie.id, category, catalog) {
         try {
@@ -101,9 +107,9 @@ internal fun TitleRatings(movie: Movie, category: ContentCategory, catalog: Titl
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text("TMDB: ${ratingOutOfTen(movie.rating)}", style = MaterialTheme.typography.labelMedium)
-        Text("IMDb: ${ratingOutOfTen(external.imdbRating)}", style = MaterialTheme.typography.labelMedium)
-        Text("Rotten Tomatoes: ${external.rottenTomatoes}", style = MaterialTheme.typography.labelMedium)
+        Text("TMDB: ${ratingOutOfTen(movie.rating)}", style = MaterialTheme.typography.labelMedium, color = color)
+        Text("IMDb: ${ratingOutOfTen(external.imdbRating)}", style = MaterialTheme.typography.labelMedium, color = color)
+        Text("Rotten Tomatoes: ${external.rottenTomatoes}", style = MaterialTheme.typography.labelMedium, color = color)
     }
 }
 

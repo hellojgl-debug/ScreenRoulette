@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import kotlinx.coroutines.delay
@@ -22,6 +23,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -29,6 +32,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.*
@@ -75,19 +84,19 @@ private fun RouletteLoadingIndicator() {
             )
 
             drawCircle(
-                color = Color(0xFFD6B66A),
+                color = Color(0xFFEF5350),
                 radius = radius
             )
 
             drawCircle(
-                color = Color(0xFF10291F),
+                color = Color(0xFF09090B),
                 radius = radius * 0.87f
             )
 
             for (index in 0 until 12) {
                 drawArc(
                     color = if (index % 2 == 0) {
-                        Color(0xFFB3262E)
+                        Color(0xFFE53935)
                     } else {
                         Color(0xFF181818)
                     },
@@ -107,12 +116,12 @@ private fun RouletteLoadingIndicator() {
             }
 
             drawCircle(
-                color = Color(0xFFD6B66A),
+                color = Color(0xFFEF5350),
                 radius = radius * 0.20f
             )
 
             drawCircle(
-                color = Color(0xFF10291F),
+                color = Color(0xFF09090B),
                 radius = radius * 0.11f
             )
         }
@@ -1161,10 +1170,10 @@ private fun RouletteSplashScreen() {
     val wheelAngle = 127f
     val ballAngleDegrees = -127f
 
-    val green = Color(0xFF073D2B)
-    val gold = Color(0xFFD6B66A)
-    val red = Color(0xFFB71C1C)
-    val black = Color(0xFF171717)
+    val backdrop = Color(0xFF09090B)
+    val gold = Color(0xFFEF5350)
+    val red = Color(0xFFC62828)
+    val black = Color(0xFF171719)
 
     val numbers = remember {
         listOf(
@@ -1185,7 +1194,7 @@ private fun RouletteSplashScreen() {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(green)
+            .background(backdrop)
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -1237,7 +1246,7 @@ private fun RouletteSplashScreen() {
                         val number = numbers[i]
 
                         val colour = when {
-                            number == 0 -> Color(0xFF138447)
+                            number == 0 -> Color(0xFF7F1D1D)
                             number in redNumbers -> red
                             else -> black
                         }
@@ -1401,10 +1410,10 @@ class MainActivity : ComponentActivity() {
                         AppearanceMode.valueOf(
                             preferences.getString(
                                 "appearance",
-                                "SYSTEM"
-                            ) ?: "SYSTEM"
+                                "DARK"
+                            ) ?: "DARK"
                         )
-                    }.getOrDefault(AppearanceMode.SYSTEM)
+                    }.getOrDefault(AppearanceMode.DARK)
                 )
             }
 
@@ -1464,7 +1473,7 @@ class MainActivity : ComponentActivity() {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color(0xFF10291F))
+                                .background(Color(0xFF09090B))
                         ) {
                             RouletteSplashScreen()
                         }
@@ -1542,7 +1551,6 @@ internal fun ScreenRouletteScreen(
     var spinQuantity by remember(settings) {
         mutableIntStateOf(validSpinQuantity(settings.getInt("spin_quantity", defaultSpinQuantity)))
     }
-    var spinQuantityMenu by remember { mutableStateOf(false) }
 
     var matchAll by remember {
         mutableStateOf(initialFilters.matchAll)
@@ -1594,6 +1602,8 @@ internal fun ScreenRouletteScreen(
     var filtersExpanded by remember {
         mutableStateOf(false)
     }
+    var spinScreenOpen by remember { mutableStateOf(false) }
+    var spinPage by remember { mutableIntStateOf(0) }
 
     var recommendations by remember {
         mutableStateOf<List<Movie>>(emptyList())
@@ -1684,11 +1694,12 @@ internal fun ScreenRouletteScreen(
     }
 
     BackHandler(
-        enabled = filtersExpanded || navigationStack.isNotEmpty() || showWatchlist || showSearch
+        enabled = filtersExpanded || spinScreenOpen || navigationStack.isNotEmpty() || showWatchlist || showSearch
     ) {
         when {
-            filtersExpanded -> filtersExpanded = false
             navigationStack.isNotEmpty() -> goBack()
+            filtersExpanded -> filtersExpanded = false
+            spinScreenOpen -> spinScreenOpen = false
             showSearch -> closeSearch()
             else -> showWatchlist = false
         }
@@ -1816,12 +1827,27 @@ internal fun ScreenRouletteScreen(
                 onBack = ::closeSearch,
                 onTitleSelected = { navigationStack.add(it) }
             )
+        } else if (selectedMovie == null && spinScreenOpen) {
+            SpinResultsScreen(
+                movies = recommendations,
+                category = selectedCategory,
+                currentPage = spinPage,
+                loading = loading,
+                error = error,
+                streamingRegion = activeFilters.streamingRegion,
+                catalog = catalog,
+                padding = innerPadding,
+                onBack = { spinScreenOpen = false },
+                onPageChange = { spinPage = it },
+                onMovieSelected = { navigationStack.add(WatchlistEntry(it, selectedCategory)) }
+            )
         } else if (selectedMovie == null && showWatchlist) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
                     .padding(16.dp)
+                    .verticalScroll(rememberScrollState())
             ) {
                 TextButton(onClick = { showWatchlist = false }) {
                     Text("← Back to recommendations")
@@ -1887,68 +1913,23 @@ internal fun ScreenRouletteScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
                     .padding(16.dp)
+                    .verticalScroll(rememberScrollState())
             ) {
-                Text(
-                    "ScreenRoulette",
-                    style = MaterialTheme.typography.headlineLarge
-                )
-
-                Spacer(Modifier.height(4.dp))
-
-                Text(
-                    text = "Winners know what to watch.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                Spacer(Modifier.height(16.dp))
-
-                Text(
-                    "Appearance",
-                    style = MaterialTheme.typography.labelLarge
-                )
-
                 Row(
-                    horizontalArrangement =
-                        Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    listOf(
-                        AppearanceMode.DARK to "Dark",
-                        AppearanceMode.LIGHT to "Light",
-                        AppearanceMode.SYSTEM to "System"
-                    ).forEach { (mode, label) ->
-                        if (appearance == mode) {
-                            Button(
-                                onClick = {
-                                    onAppearanceChange(mode)
-                                },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(
-                                    horizontal = 4.dp,
-                                    vertical = 8.dp
-                                )
-                            ) {
-                                Text(label)
-                            }
-                        } else {
-                            OutlinedButton(
-                                onClick = {
-                                    onAppearanceChange(mode)
-                                },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(
-                                    horizontal = 4.dp,
-                                    vertical = 8.dp
-                                )
-                            ) {
-                                Text(label)
-                            }
-                        }
+                    Column(Modifier.weight(1f)) {
+                        Text("ScreenRoulette", style = MaterialTheme.typography.headlineMedium)
+                        Text("Winners know what to watch.", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary)
+                    }
+                    OutlinedButton(onClick = { filtersExpanded = true }) {
+                        Text("Settings")
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1970,16 +1951,6 @@ internal fun ScreenRouletteScreen(
                     }
                     OutlinedButton(onClick = { showSearch = true }) { Text("Search titles") }
                 }
-
-                Spacer(Modifier.height(12.dp))
-
-                Text(
-                    text = "Winners know what to watch.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                Spacer(Modifier.height(12.dp))
 
                 Text(
                     "What would you like to watch?",
@@ -2102,27 +2073,26 @@ internal fun ScreenRouletteScreen(
                     )
                 }
 
-                Spacer(Modifier.height(12.dp))
-
-                Text(
-                    "Active Filters",
-                    style = MaterialTheme.typography.titleSmall
-                )
-
-                Text(
-                    if (selectedCategory == ContentCategory.DOCUMENTARIES) {
-                        activeFilterLabel(
-                            activeFilters.copy(
-                                genreIds = setOf(99),
-                                matchAll = false
-                            )
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text("ACTIVE FILTERS", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary)
+                        Text(
+                            if (selectedCategory == ContentCategory.DOCUMENTARIES) {
+                                activeFilterLabel(activeFilters.copy(genreIds = setOf(99), matchAll = false))
+                            } else activeFilterLabel(activeFilters),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
-                    } else {
-                        activeFilterLabel(activeFilters)
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                    }
+                }
 
                 // Step 41: Worldwide Discovery shortcut
                 if (
@@ -2161,17 +2131,6 @@ internal fun ScreenRouletteScreen(
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
-
-                OutlinedButton(
-                    onClick = {
-                        filtersExpanded = true
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Show Filters")
-                }
-
                 if (filtersExpanded) {
                     Dialog(
                         onDismissRequest = { filtersExpanded = false },
@@ -2194,7 +2153,7 @@ internal fun ScreenRouletteScreen(
                                         Text("Back")
                                     }
                                     Text(
-                                        "Discovery Filters",
+                                        "Settings",
                                         style = MaterialTheme.typography.titleLarge
                                     )
                                 }
@@ -2206,6 +2165,38 @@ internal fun ScreenRouletteScreen(
                         verticalArrangement =
                             Arrangement.spacedBy(8.dp)
                     ) {
+                        item {
+                            Text("Appearance", style = MaterialTheme.typography.titleMedium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    AppearanceMode.DARK to "Black & Red",
+                                    AppearanceMode.LIGHT to "Light",
+                                    AppearanceMode.SYSTEM to "System"
+                                ).forEach { (mode, label) ->
+                                    FilterChip(
+                                        selected = appearance == mode,
+                                        onClick = { onAppearanceChange(mode) },
+                                        label = { Text(label) }
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text("Recommendations per spin", style = MaterialTheme.typography.titleMedium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                spinQuantities.forEach { quantity ->
+                                    FilterChip(
+                                        selected = spinQuantity == quantity,
+                                        onClick = {
+                                            spinQuantity = quantity
+                                            settings.edit().putInt("spin_quantity", quantity).apply()
+                                        },
+                                        label = { Text("$quantity") }
+                                    )
+                                }
+                            }
+                            HorizontalDivider()
+                            Text("Filters", style = MaterialTheme.typography.titleLarge)
+                        }
                         if (selectedCategory == ContentCategory.FILMS) {
                             item {
                                 Text("Film collections", style = MaterialTheme.typography.titleLarge)
@@ -2698,13 +2689,9 @@ internal fun ScreenRouletteScreen(
                             enabled = !loading,
                             modifier = Modifier.weight(1f),
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                containerColor = if (MaterialTheme.colorScheme.background == androidx.compose.ui.graphics.Color(0xFFF7F8F4)) {
-                                    androidx.compose.ui.graphics.Color(0xFF176344)
-                                } else {
-                                    androidx.compose.ui.graphics.Color(0xFF146B48)
-                                },
-                                contentColor = androidx.compose.ui.graphics.Color.White
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
                             )
                         ) {
                             Text("Apply Filters")
@@ -2714,21 +2701,19 @@ internal fun ScreenRouletteScreen(
                         }
                     }
                 }
-
                 Spacer(Modifier.height(12.dp))
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement =
-                        Arrangement.spacedBy(12.dp)
-                ) {
-                    Button(
+                Button(
                         // SCREENROULETTE_ACCESSIBILITY_STEP25
-                        onClick = { rollNumber++ },
+                        onClick = {
+                            spinPage = 0
+                            spinScreenOpen = true
+                            rollNumber++
+                        },
                         modifier = Modifier.semantics {
                             contentDescription =
                                 "Spin for new recommendations"
-                        },
+                        }.fillMaxWidth().heightIn(min = 58.dp),
                         enabled = !loading,
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
@@ -2736,35 +2721,19 @@ internal fun ScreenRouletteScreen(
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         )
                     ) {
-                        Text("SPIN")
+                        Text("SPIN  •  $spinQuantity PICKS", style = MaterialTheme.typography.titleMedium)
                     }
 
-                    Box {
-                        OutlinedButton(onClick = { spinQuantityMenu = true }, enabled = !loading) {
-                            Text("$spinQuantity per spin")
-                        }
-                        DropdownMenu(expanded = spinQuantityMenu, onDismissRequest = { spinQuantityMenu = false }) {
-                            spinQuantities.forEach { quantity ->
-                                DropdownMenuItem(
-                                    text = { Text("$quantity per spin") },
-                                    onClick = {
-                                        spinQuantity = quantity
-                                        settings.edit().putInt("spin_quantity", quantity).apply()
-                                        spinQuantityMenu = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-
+                    Spacer(Modifier.height(6.dp))
                     Text(
                         text = "${recommendations.size} titles",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.semantics {
                             liveRegion =
                                 androidx.compose.ui.semantics.LiveRegionMode.Polite
                         }
                     )
-                }
 
                 Spacer(Modifier.height(12.dp))
 
@@ -2786,23 +2755,33 @@ internal fun ScreenRouletteScreen(
                     Spacer(Modifier.height(12.dp))
                 }
 
-                if (!filtersExpanded) {
-                    LazyColumn(
-                        state = recommendationListState,
-                        verticalArrangement =
-                            Arrangement.spacedBy(12.dp)
+                if (!filtersExpanded && recommendations.isNotEmpty()) {
+                    val preview = recommendations.first()
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                spinPage = 0
+                                spinScreenOpen = true
+                            },
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
-                        items(
-                            recommendations,
-                            key = { it.id }
-                        ) { movie ->
-                            MovieCard(
-                                movie = movie,
-                                category = selectedCategory,
-                                streamingRegion = activeFilters.streamingRegion,
-                                catalog = catalog
-                            ) {
-                                navigationStack.add(WatchlistEntry(movie, selectedCategory))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            MoviePoster(preview, Modifier.width(92.dp).height(138.dp), large = true)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("LATEST SPIN", style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary)
+                                Text(preview.title, style = MaterialTheme.typography.titleLarge,
+                                    maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                Text("${preview.year}  •  TMDB ${preview.rating}/10",
+                                    style = MaterialTheme.typography.bodySmall)
+                                Text("View all ${recommendations.size} picks  →",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
@@ -3016,6 +2995,175 @@ internal fun MovieCard(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpinResultsScreen(
+    movies: List<Movie>,
+    category: ContentCategory,
+    currentPage: Int,
+    loading: Boolean,
+    error: String?,
+    streamingRegion: String,
+    catalog: TitleCatalog,
+    padding: PaddingValues,
+    onBack: () -> Unit,
+    onPageChange: (Int) -> Unit,
+    onMovieSelected: (Movie) -> Unit
+) {
+    val movie = movies.getOrNull(currentPage)
+    var streamingInfo by remember(movie?.id, category, streamingRegion) {
+        mutableStateOf<String?>(null)
+    }
+    LaunchedEffect(movie?.id, category, streamingRegion) {
+        streamingInfo = null
+        if (movie != null && streamingRegion.isNotBlank()) {
+            streamingInfo = try {
+                val availability = fetchStreamingAvailability(movie.id, category, streamingRegion)
+                availability.subscription.takeIf { it.isNotEmpty() }
+                    ?.joinToString(", ")?.let { "Streaming: $it" }
+                    ?: "No streaming information reported"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "Streaming information unavailable"
+            }
+        }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF09090B))
+            .padding(padding)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = onBack) { Text("← Back") }
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (movies.isNotEmpty()) "${currentPage + 1} / ${movies.size}" else "YOUR PICKS",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.width(12.dp))
+        }
+        Box(Modifier.fillMaxWidth().height(3.dp).background(MaterialTheme.colorScheme.primary))
+        AnimatedContent(
+            targetState = movie,
+            modifier = Modifier.weight(1f),
+            transitionSpec = {
+                (fadeIn(tween(420)) + slideInHorizontally(tween(420)) { it / 7 }) togetherWith
+                    fadeOut(tween(180))
+            },
+            label = "spin-film-reveal"
+        ) { revealedMovie ->
+            if (revealedMovie != null) {
+                Box(Modifier.fillMaxSize()) {
+                    MoviePoster(
+                        movie = revealedMovie,
+                        modifier = Modifier.fillMaxSize(),
+                        large = true
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color(0x18000000),
+                                        Color(0x4D000000),
+                                        Color(0xF5000000)
+                                    )
+                                )
+                            )
+                    )
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = 22.dp, vertical = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            "${category.name.replace('_', ' ')}  •  ${revealedMovie.year}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                        Text(
+                            revealedMovie.title,
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = Color.White
+                        )
+                        TitleRatings(
+                            revealedMovie,
+                            category,
+                            catalog,
+                            color = Color.White
+                        )
+                        Text(
+                            revealedMovie.overview.ifBlank { "A title selected for your next movie night." },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFFE6E1E1),
+                            maxLines = 4,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        )
+                        streamingInfo?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = Color.White)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = { onMovieSelected(revealedMovie) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Details") }
+                            ShareTitle(revealedMovie, category, catalog)
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    if (loading) RouletteLoadingIndicator()
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        if (loading) "The roulette is choosing…" else error ?: "No films to show",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White
+                    )
+                    if (!loading) {
+                        Spacer(Modifier.height(18.dp))
+                        TextButton(onClick = onBack) { Text("Back to home") }
+                    }
+                }
+            }
+        }
+        if (movies.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF111113))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                OutlinedButton(
+                    onClick = { onPageChange((currentPage - 1).coerceAtLeast(0)) },
+                    enabled = currentPage > 0
+                ) { Text("Previous") }
+                Text("${currentPage + 1} of ${movies.size}", color = Color.White)
+                Button(
+                    onClick = { onPageChange((currentPage + 1).coerceAtMost(movies.lastIndex)) },
+                    enabled = currentPage < movies.lastIndex
+                ) { Text("Next") }
             }
         }
     }
