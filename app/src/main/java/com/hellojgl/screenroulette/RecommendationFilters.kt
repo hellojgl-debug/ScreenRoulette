@@ -36,6 +36,8 @@ internal fun movieMatchesFilters(
         }
     }
 
+    if (!filmMatchesClassifications(movie.classifications, filters.filmClassifications)) return false
+
     if (filters.genreIds.isEmpty()) {
         return true
     }

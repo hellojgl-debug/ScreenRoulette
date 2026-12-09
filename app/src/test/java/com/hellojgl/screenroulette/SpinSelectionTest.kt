@@ -72,6 +72,25 @@ class SpinSelectionTest {
     }
 
     @Test
+    fun everySupportedQuantityKeepsFiltersAndExcludesSeenTitles() {
+        val candidates = (1..25).map { movie(it) } + movie(7) + movie(26, year = "1980")
+        for (quantity in spinQuantities) {
+            val result = selectSpinRecommendations(candidates, setOf(1, 2), filters, quantity)
+            assertEquals(quantity, result.size)
+            assertEquals(quantity, result.map { it.id }.distinct().size)
+            assertTrue(result.all { it.id in 3..25 })
+        }
+        assertEquals(5, validSpinQuantity(0))
+        assertEquals(5, validSpinQuantity(8))
+    }
+
+    @Test
+    fun insufficientMatchesAreReturnedWithoutPaddingWithDuplicates() {
+        val result = selectSpinRecommendations(listOf(movie(1), movie(2)), setOf(1), filters, 10)
+        assertEquals(listOf(2), result.map { it.id })
+    }
+
+    @Test
     fun emptyCandidatePoolReturnsEmptyResult() {
         val result = selectSpinRecommendations(
             emptyList(), emptySet(), filters

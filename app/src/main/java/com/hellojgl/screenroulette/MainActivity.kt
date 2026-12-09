@@ -132,7 +132,8 @@ data class Movie(
     val overview: String,
     val posterPath: String?,
     val genreIds: Set<Int>,
-    val originalLanguage: String = ""
+    val originalLanguage: String = "",
+    val classifications: Set<FilmClassification> = emptySet()
 )
 
 // Step 46: Persistent Watchlist
@@ -229,7 +230,8 @@ data class MovieFilters(
     val minRating: Double = 0.0,
     val originalLanguageFilter: String = "all",
     val streamingRegion: String = "",
-    val streamingProviderId: Int = 0
+    val streamingProviderId: Int = 0,
+    val filmClassifications: Set<FilmClassification> = emptySet()
 )
 
 private val movieGenres = listOf(
@@ -276,7 +278,9 @@ private fun shouldCacheTmdb(path: String): Boolean {
     return path.startsWith("watch/providers/") ||
         path.endsWith("/watch/providers") ||
         path.endsWith("/similar") ||
-        path.endsWith("/external_ids")
+        path.endsWith("/external_ids") ||
+        path.matches(Regex("(movie|tv)/[0-9]+")) ||
+        path == "search/keyword"
 }
 
 
@@ -294,6 +298,7 @@ private fun saveCategoryFilters(
         put("originalLanguageFilter", filters.originalLanguageFilter)
         put("streamingRegion", filters.streamingRegion)
         put("streamingProviderId", filters.streamingProviderId)
+        put("filmClassifications", JSONArray(filters.filmClassifications.map { it.name }.sorted()))
     }
 
     context.getSharedPreferences(
@@ -355,7 +360,13 @@ private fun loadCategoryFilters(
             streamingProviderId =
                 if (region.isBlank()) 0
                 else data.optInt("streamingProviderId", 0)
-                    .coerceAtLeast(0)
+                    .coerceAtLeast(0),
+            filmClassifications = if (category == ContentCategory.FILMS) {
+                val values = data.optJSONArray("filmClassifications")
+                (0 until (values?.length() ?: 0)).mapNotNull { index ->
+                    FilmClassification.entries.firstOrNull { it.name == values?.optString(index) }
+                }.toSet()
+            } else emptySet()
         )
     }.getOrDefault(fallback)
 }
@@ -486,7 +497,10 @@ private fun activeFilterLabel(filters: MovieFilters): String {
             (streamingCountries.firstOrNull {
                 it.first == filters.streamingRegion
             }?.second ?: "Worldwide") +
-            (if (filters.streamingProviderId > 0) " | Streaming provider selected" else "")
+            (if (filters.streamingProviderId > 0) " | Streaming provider selected" else "") +
+            (if (filters.filmClassifications.isNotEmpty()) {
+                filters.filmClassifications.joinToString(prefix = " | ", separator = " or ") { it.label }
+            } else "")
 }
 
 private suspend fun tmdbRequest(
@@ -695,7 +709,8 @@ private fun titleGenreLabel(
 private suspend fun fetchCategoryRecommendations(
     category: ContentCategory,
     excludedIds: Set<Int>,
-    filters: MovieFilters
+    filters: MovieFilters,
+    quantity: Int
 ): List<Movie> {
     val diagnosticStart = android.os.SystemClock.elapsedRealtime()
     var diagnosticPages = 0
@@ -717,8 +732,11 @@ private suspend fun fetchCategoryRecommendations(
         genreIds = effectiveGenres,
         matchAll = if (
             category == ContentCategory.DOCUMENTARIES
-        ) false else filters.matchAll
+        ) false else filters.matchAll,
+        filmClassifications = if (category == ContentCategory.FILMS) filters.filmClassifications else emptySet()
     )
+    val selectedFilmTypes = effectiveFilters.filmClassifications
+    val baseFilters = effectiveFilters.copy(filmClassifications = emptySet())
 
     val parameters = mutableMapOf(
         "language" to "en-US",
@@ -763,6 +781,23 @@ private suspend fun fetchCategoryRecommendations(
             )
     }
 
+    when (selectedFilmTypes.singleOrNull()) {
+        FilmClassification.BOX_OFFICE -> parameters["sort_by"] = "revenue.desc"
+        FilmClassification.FESTIVALS -> parameters["with_release_type"] = "1"
+        FilmClassification.INDEPENDENT -> {
+            val keywordIds = tmdbRequest("search/keyword", mapOf("query" to "independent film"))
+                .optJSONArray("results")
+            val exactIds = (0 until (keywordIds?.length() ?: 0)).mapNotNull { index ->
+                keywordIds?.optJSONObject(index)?.takeIf {
+                    it.optString("name").trim().lowercase(Locale.ROOT) in independentFilmKeywords
+                }?.optInt("id")?.takeIf { it > 0 }
+            }
+            if (exactIds.isNotEmpty()) parameters["with_keywords"] = exactIds.joinToString("|")
+        }
+        null -> Unit
+    }
+    if (selectedFilmTypes.isNotEmpty()) parameters.remove("vote_count.gte")
+
     val endpoint = if (isTV) "discover/tv" else "discover/movie"
 
     val first = tmdbRequest(
@@ -775,6 +810,36 @@ private suspend fun fetchCategoryRecommendations(
 
     val candidates = mutableListOf<Movie>()
     val candidateIds = mutableSetOf<Int>()
+    val pendingClassification = mutableListOf<Movie>()
+    var classificationLookups = 0
+    val classificationBudget = maxOf(40, quantity * 10)
+
+    suspend fun classifyCandidates() {
+        val eligible = pendingClassification.shuffled().take(classificationBudget - classificationLookups)
+        pendingClassification.clear()
+        for (batch in eligible.chunked(6)) {
+            if (candidates.size >= quantity * 4) break
+            classificationLookups += batch.size
+            kotlinx.coroutines.coroutineScope {
+                batch.map { movie ->
+                    async {
+                        try {
+                            val metadata = tmdbRequest(
+                                "movie/${movie.id}", mapOf("append_to_response" to "release_dates,keywords")
+                            )
+                            movie.copy(classifications = filmClassifications(metadata))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }.awaitAll().filterNotNull().filter {
+                    filmMatchesClassifications(it.classifications, selectedFilmTypes)
+                }.let(candidates::addAll)
+            }
+        }
+    }
 
     fun collect(response: JSONObject) {
         diagnosticPages++
@@ -784,25 +849,27 @@ private suspend fun fetchCategoryRecommendations(
             if (
                 title.id !in excludedIds &&
                 title.id !in candidateIds &&
-                movieMatchesFilters(title, effectiveFilters)
+                movieMatchesFilters(title, baseFilters)
             ) {
-                candidates.add(title)
+                if (selectedFilmTypes.isEmpty()) candidates.add(title)
+                else pendingClassification.add(title)
                 candidateIds.add(title.id)
             }
         }
     }
 
     collect(first)
+    if (pendingClassification.isNotEmpty()) classifyCandidates()
 
-    // Adaptive discovery: search more pages only when necessary.
-    val remainingPages = (2..totalPages).shuffled().take(40)
-
-    // Build a wider selection before choosing five titles.
-    // The existing page limit prevents unlimited searching.
-    val targetCandidateCount = 20
+    // Prefer early results in classified lists since revenue and explicit tags are sparse.
+    val remainingPages = if (selectedFilmTypes.isEmpty()) {
+        (2..totalPages).shuffled().take(40)
+    } else {
+        (2..minOf(totalPages, 12)).shuffled()
+    }
 
     for (batch in remainingPages.chunked(4)) {
-        if (candidates.size >= targetCandidateCount) break
+        if (candidates.size >= quantity * 4 || classificationLookups >= classificationBudget) break
 
         kotlinx.coroutines.coroutineScope {
             batch.map { page ->
@@ -831,6 +898,7 @@ private suspend fun fetchCategoryRecommendations(
                 }
             }
         }
+        if (pendingClassification.isNotEmpty()) classifyCandidates()
     }
 
     val elapsed = android.os.SystemClock.elapsedRealtime() -
@@ -859,7 +927,8 @@ private suspend fun fetchCategoryRecommendations(
     return selectSpinRecommendations(
         candidates = candidates,
         excludedIds = emptySet(),
-        filters = effectiveFilters
+        filters = effectiveFilters,
+        limit = quantity
     )
 }
 
@@ -867,7 +936,7 @@ internal fun selectSpinRecommendations(
     candidates: List<Movie>,
     excludedIds: Set<Int>,
     filters: MovieFilters,
-    limit: Int = 5
+    limit: Int = defaultSpinQuantity
 ): List<Movie> {
     if (limit <= 0) return emptyList()
 
@@ -879,78 +948,6 @@ internal fun selectSpinRecommendations(
         .toList()
         .shuffled()
         .take(limit)
-}
-
-private suspend fun fetchRecommendations(
-    excludedIds: Set<Int>,
-    filters: MovieFilters
-): List<Movie> {
-    val parameters = mutableMapOf(
-        "language" to "en-US",
-        "sort_by" to "popularity.desc",
-        "vote_count.gte" to "100",
-        "primary_release_date.gte" to
-                "${filters.startYear}-01-01",
-        "primary_release_date.lte" to
-                "${filters.endYear}-12-31"
-    )
-
-    if (filters.genreIds.isNotEmpty()) {
-        val separator = if (filters.matchAll) "," else "|"
-
-        parameters["with_genres"] =
-            filters.genreIds
-                .sorted()
-                .joinToString(separator)
-    }
-
-    val firstPage = tmdbRequest(
-        "discover/movie",
-        parameters + ("page" to "1")
-    )
-
-    val totalPages = firstPage
-        .optInt("total_pages", 1)
-        .coerceIn(1, 500)
-
-    val candidates = mutableListOf<Movie>()
-    val candidateIds = mutableSetOf<Int>()
-
-    fun collectValidMovies(response: JSONObject) {
-        parseMovies(response).forEach { movie ->
-            if (
-                movie.id !in excludedIds &&
-                movie.id !in candidateIds &&
-                movieMatchesFilters(movie, filters)
-            ) {
-                candidates.add(movie)
-                candidateIds.add(movie.id)
-            }
-        }
-    }
-
-    collectValidMovies(firstPage)
-
-    val randomPages = (2..totalPages)
-        .shuffled()
-        .take(24)
-
-    for (page in randomPages) {
-        if (candidates.size >= 30) {
-            break
-        }
-
-        val response = tmdbRequest(
-            "discover/movie",
-            parameters + ("page" to page.toString())
-        )
-
-        collectValidMovies(response)
-    }
-
-    return candidates
-        .shuffled()
-        .take(5)
 }
 
 private suspend fun fetchSimilarMovies(
@@ -975,6 +972,65 @@ private suspend fun fetchSimilarMovies(
         .take(3)
 }
 
+private data class CachedRatings(val info: ImdbInfo, val savedAt: Long)
+private val ratingsCache = java.util.concurrent.ConcurrentHashMap<String, CachedRatings>()
+private val youtubeVideoKey = Regex("[A-Za-z0-9_-]{11}")
+private val imdbTitleId = Regex("tt[0-9]+")
+
+private fun titlePath(movieId: Int, category: ContentCategory): String =
+    if (category == ContentCategory.TV_SERIES) "tv/$movieId" else "movie/$movieId"
+
+private suspend fun fetchTitleLinks(movieId: Int, category: ContentCategory): TitleLinks {
+    val details = tmdbRequest(
+        titlePath(movieId, category), mapOf("append_to_response" to "external_ids,videos")
+    )
+    val imdbId = details.optJSONObject("external_ids")?.optString("imdb_id")
+    val videos = details.optJSONObject("videos")?.optJSONArray("results")
+    val trailers = (0 until (videos?.length() ?: 0)).mapNotNull { videos?.optJSONObject(it) }
+        .filter { it.optString("site") == "YouTube" && it.optString("type") == "Trailer" &&
+            youtubeVideoKey.matches(it.optString("key")) }
+    val trailer = trailers.firstOrNull { it.optBoolean("official") } ?: trailers.firstOrNull()
+    return TitleLinks(
+        imdbId?.takeIf(imdbTitleId::matches)?.let { "https://www.imdb.com/title/$it/" },
+        trailer?.optString("key")?.let { "https://www.youtube.com/watch?v=$it" }
+    )
+}
+
+internal fun parseTitleSearch(json: JSONObject): List<WatchlistEntry> {
+    val results = json.optJSONArray("results") ?: return emptyList()
+    return (0 until results.length()).mapNotNull { index ->
+        val item = results.optJSONObject(index) ?: return@mapNotNull null
+        if (item.optInt("id") <= 0 || item.optBoolean("adult")) return@mapNotNull null
+        val category = when (item.optString("media_type")) {
+            "movie" -> ContentCategory.FILMS
+            "tv" -> ContentCategory.TV_SERIES
+            else -> return@mapNotNull null
+        }
+        val movie = parseTitles(JSONObject().put("results", JSONArray().put(item)), category).single()
+        WatchlistEntry(
+            movie,
+            if (category == ContentCategory.FILMS && 99 in movie.genreIds) {
+                ContentCategory.DOCUMENTARIES
+            } else category
+        )
+    }.distinctBy { titlePath(it.movie.id, it.category) }
+}
+
+private object NetworkTitleCatalog : TitleCatalog {
+    override suspend fun recommendations(category: ContentCategory, excludedIds: Set<Int>, filters: MovieFilters, quantity: Int) =
+        fetchCategoryRecommendations(category, excludedIds, filters, validSpinQuantity(quantity))
+
+    override suspend fun search(query: String): List<WatchlistEntry> = parseTitleSearch(
+        tmdbRequest("search/multi", mapOf("query" to query, "include_adult" to "false"))
+    )
+
+    override suspend fun ratings(movieId: Int, category: ContentCategory) = fetchImdbInfo(movieId, category)
+
+    override suspend fun links(movieId: Int, category: ContentCategory) = fetchTitleLinks(movieId, category)
+
+    override suspend fun similar(movieId: Int, category: ContentCategory) = fetchSimilarMovies(movieId, category)
+}
+
 private suspend fun fetchImdbInfo(
     movieId: Int,
     category: ContentCategory
@@ -986,18 +1042,17 @@ private suspend fun fetchImdbInfo(
             return@withContext ImdbInfo()
         }
 
-        val externalIds = tmdbRequest(
-            if (category == ContentCategory.TV_SERIES) {
-                "tv/$movieId/external_ids"
-            } else {
-                "movie/$movieId/external_ids"
-            }
-        )
+        val key = titlePath(movieId, category)
+        val now = android.os.SystemClock.elapsedRealtime()
+        ratingsCache[key]?.let {
+            if (now - it.savedAt < TMDB_CACHE_DURATION_MS) return@withContext it.info
+        }
+        val externalIds = tmdbRequest("$key/external_ids")
 
         val imdbId = externalIds.optString("imdb_id")
 
-        if (imdbId.isBlank() || imdbId == "null") {
-            return@withContext ImdbInfo()
+        if (!imdbTitleId.matches(imdbId)) {
+            return@withContext ImdbInfo().also { cacheRatings(key, it) }
         }
 
         val url = "https://www.omdbapi.com/"
@@ -1055,10 +1110,16 @@ private suspend fun fetchImdbInfo(
 
             ImdbInfo(
                 imdbRating = imdb,
-                rottenTomatoes = rotten
-            )
+                rottenTomatoes = rotten.takeIf { it.matches(Regex("[0-9]{1,3}%")) &&
+                    it.dropLast(1).toInt() in 0..100 } ?: "N/A"
+            ).also { cacheRatings(key, it) }
         }
     }
+
+private fun cacheRatings(key: String, ratings: ImdbInfo) {
+    if (ratingsCache.size >= 150) ratingsCache.clear()
+    ratingsCache[key] = CachedRatings(ratings, android.os.SystemClock.elapsedRealtime())
+}
 
 enum class ContentCategory {
     FILMS,
@@ -1397,9 +1458,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun ScreenRouletteScreen(
+internal fun ScreenRouletteScreen(
     appearance: AppearanceMode,
     onAppearanceChange: (AppearanceMode) -> Unit,
+    catalog: TitleCatalog = NetworkTitleCatalog,
     onInitialLoadFinished: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -1454,6 +1516,14 @@ fun ScreenRouletteScreen(
     var selectedGenres by remember {
         mutableStateOf(initialFilters.genreIds)
     }
+    var selectedFilmTypes by remember { mutableStateOf(initialFilters.filmClassifications) }
+    val settings = remember(context) {
+        context.getSharedPreferences("screenroulette_settings", Context.MODE_PRIVATE)
+    }
+    var spinQuantity by remember(settings) {
+        mutableIntStateOf(validSpinQuantity(settings.getInt("spin_quantity", defaultSpinQuantity)))
+    }
+    var spinQuantityMenu by remember { mutableStateOf(false) }
 
     var matchAll by remember {
         mutableStateOf(initialFilters.matchAll)
@@ -1527,10 +1597,11 @@ fun ScreenRouletteScreen(
     }
 
     val navigationStack = remember {
-        mutableStateListOf<Movie>()
+        mutableStateListOf<WatchlistEntry>()
     }
 
-    val selectedMovie = navigationStack.lastOrNull()
+    val selectedTitle = navigationStack.lastOrNull()
+    val selectedMovie = selectedTitle?.movie
 
     val watchlist = remember(context) {
         mutableStateListOf<WatchlistEntry>().apply {
@@ -1538,6 +1609,38 @@ fun ScreenRouletteScreen(
         }
     }
     var showWatchlist by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var submittedQuery by remember { mutableStateOf("") }
+    var searchRequest by remember { mutableIntStateOf(0) }
+    var searchResults by remember { mutableStateOf<List<WatchlistEntry>>(emptyList()) }
+    var searchLoading by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+
+    fun closeSearch() {
+        showSearch = false
+        searchQuery = ""
+        submittedQuery = ""
+        searchResults = emptyList()
+        searchLoading = false
+        searchError = null
+    }
+
+    LaunchedEffect(showSearch, searchRequest) {
+        if (!showSearch || submittedQuery.isBlank()) return@LaunchedEffect
+        searchLoading = true
+        searchError = null
+        searchResults = emptyList()
+        try {
+            searchResults = catalog.search(submittedQuery)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            searchError = e.message ?: "Search is unavailable. Try again."
+        } finally {
+            searchLoading = false
+        }
+    }
 
     fun toggleWatchlist(movie: Movie, category: ContentCategory) {
         val existing = watchlist.indexOfFirst {
@@ -1562,12 +1665,12 @@ fun ScreenRouletteScreen(
     }
 
     BackHandler(
-        enabled = navigationStack.isNotEmpty() || showWatchlist
+        enabled = navigationStack.isNotEmpty() || showWatchlist || showSearch
     ) {
-        if (navigationStack.isNotEmpty()) {
-            goBack()
-        } else {
-            showWatchlist = false
+        when {
+            navigationStack.isNotEmpty() -> goBack()
+            showSearch -> closeSearch()
+            else -> showWatchlist = false
         }
     }
 
@@ -1576,16 +1679,18 @@ fun ScreenRouletteScreen(
     LaunchedEffect(selectedCategory, activeFilters, rollNumber) {
         val spinStart = android.os.SystemClock.elapsedRealtime()
         var spinRetried = false
+        val quantity = spinQuantity
 
         loading = true
         error = null
         recommendations = emptyList()
 
         try {
-            val newMovies = fetchCategoryRecommendations(
+            val newMovies = catalog.recommendations(
                 category = selectedCategory,
                 excludedIds = seenIds,
-                filters = activeFilters
+                filters = activeFilters,
+                quantity = quantity
             )
 
             // Final verification before displaying films.
@@ -1607,10 +1712,11 @@ fun ScreenRouletteScreen(
                 // Retry once without the previously viewed history.
                 // This does not trigger another LaunchedEffect.
                 spinRetried = true
-                val retryMovies = fetchCategoryRecommendations(
+                val retryMovies = catalog.recommendations(
                     category = selectedCategory,
                     excludedIds = emptySet(),
-                    filters = activeFilters
+                    filters = activeFilters,
+                    quantity = quantity
                 )
 
                 val retryVerified = retryMovies.filter {
@@ -1673,7 +1779,24 @@ fun ScreenRouletteScreen(
         modifier = Modifier.fillMaxSize()
     ) { innerPadding ->
 
-        if (selectedMovie == null && showWatchlist) {
+        if (selectedMovie == null && showSearch) {
+            TitleSearchScreen(
+                padding = innerPadding,
+                query = searchQuery,
+                submittedQuery = submittedQuery,
+                results = searchResults,
+                loading = searchLoading,
+                error = searchError,
+                catalog = catalog,
+                onQueryChange = { searchQuery = it },
+                onSearch = {
+                    submittedQuery = searchQuery.trim()
+                    if (submittedQuery.isNotBlank()) searchRequest++
+                },
+                onBack = ::closeSearch,
+                onTitleSelected = { navigationStack.add(it) }
+            )
+        } else if (selectedMovie == null && showWatchlist) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1719,11 +1842,7 @@ fun ScreenRouletteScreen(
                                             Arrangement.spacedBy(8.dp)
                                     ) {
                                         Button(onClick = {
-                                            selectedCategory = entry.category
-                                            activeFilters =
-                                                savedCategoryFilters[entry.category]
-                                                    ?: defaultFilters
-                                            navigationStack.add(entry.movie)
+                                            navigationStack.add(entry)
                                         }) {
                                             Text("View details")
                                         }
@@ -1735,6 +1854,7 @@ fun ScreenRouletteScreen(
                                             Text("Remove")
                                         }
                                     }
+                                    ShareTitle(entry.movie, entry.category, catalog)
                                 }
                             }
                         }
@@ -1810,19 +1930,25 @@ fun ScreenRouletteScreen(
 
                 Spacer(Modifier.height(12.dp))
 
-                OutlinedButton(
-                    onClick = { showWatchlist = true },
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.dp,
-                        MaterialTheme.colorScheme.primary
-                    ),
-                    colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.primary
-                    )
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("My Watchlist (${watchlist.size})")
+                    OutlinedButton(
+                        onClick = { showWatchlist = true },
+                        modifier = Modifier.weight(1f),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary
+                        ),
+                        colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.primary
+                        )
+                    ) {
+                        Text("My Watchlist (${watchlist.size})")
+                    }
+                    OutlinedButton(onClick = { showSearch = true }) { Text("Search titles") }
                 }
 
                 Spacer(Modifier.height(12.dp))
@@ -1865,6 +1991,7 @@ fun ScreenRouletteScreen(
                                         activeFilters = restored
                                         selectedGenres =
                                             restored.genreIds
+                                        selectedFilmTypes = restored.filmClassifications
                                         matchAll = restored.matchAll
                                         minimumRating =
                                             restored.minRating.toFloat()
@@ -1906,6 +2033,7 @@ fun ScreenRouletteScreen(
                                         activeFilters = restored
                                         selectedGenres =
                                             restored.genreIds
+                                        selectedFilmTypes = restored.filmClassifications
                                         matchAll = restored.matchAll
                                         minimumRating =
                                             restored.minRating.toFloat()
@@ -2036,6 +2164,32 @@ fun ScreenRouletteScreen(
                         verticalArrangement =
                             Arrangement.spacedBy(8.dp)
                     ) {
+                        if (selectedCategory == ContentCategory.FILMS) {
+                            item {
+                                Text("Film collections", style = MaterialTheme.typography.titleLarge)
+                                Text("Select any collection. Films may appear in more than one.")
+                                val options = listOf(null) + FilmClassification.entries
+                                options.chunked(2).forEach { row ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        row.forEach { type ->
+                                            FilterChip(
+                                                selected = if (type == null) selectedFilmTypes.isEmpty()
+                                                    else type in selectedFilmTypes,
+                                                onClick = {
+                                                    selectedFilmTypes = when {
+                                                        type == null -> emptySet()
+                                                        type in selectedFilmTypes -> selectedFilmTypes - type
+                                                        else -> selectedFilmTypes + type
+                                                    }
+                                                },
+                                                label = { Text(type?.label ?: "All Films") },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         item {
                             Text(
                                 when (selectedCategory) {
@@ -2387,6 +2541,7 @@ fun ScreenRouletteScreen(
                                 val reset = defaultFilters
 
                                 selectedGenres = reset.genreIds
+                                selectedFilmTypes = reset.filmClassifications
                                 matchAll = reset.matchAll
                                 startYearText = reset.startYear.toString()
                                 endYearText = reset.endYear.toString()
@@ -2452,7 +2607,10 @@ fun ScreenRouletteScreen(
                                         originalLanguageFilter =
                                             originalLanguageFilter,
                                         streamingRegion = streamingRegion,
-                                        streamingProviderId = streamingProviderId
+                                        streamingProviderId = streamingProviderId,
+                                        filmClassifications = if (selectedCategory == ContentCategory.FILMS) {
+                                            selectedFilmTypes
+                                        } else emptySet()
                                     )
 
                                     savedCategoryFilters[selectedCategory] =
@@ -2515,8 +2673,26 @@ fun ScreenRouletteScreen(
                         Text("SPIN")
                     }
 
+                    Box {
+                        OutlinedButton(onClick = { spinQuantityMenu = true }, enabled = !loading) {
+                            Text("$spinQuantity per spin")
+                        }
+                        DropdownMenu(expanded = spinQuantityMenu, onDismissRequest = { spinQuantityMenu = false }) {
+                            spinQuantities.forEach { quantity ->
+                                DropdownMenuItem(
+                                    text = { Text("$quantity per spin") },
+                                    onClick = {
+                                        spinQuantity = quantity
+                                        settings.edit().putInt("spin_quantity", quantity).apply()
+                                        spinQuantityMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
                     Text(
-                        text = "${recommendations.size} films",
+                        text = "${recommendations.size} titles",
                         modifier = Modifier.semantics {
                             liveRegion =
                                 androidx.compose.ui.semantics.LiveRegionMode.Polite
@@ -2557,9 +2733,10 @@ fun ScreenRouletteScreen(
                             MovieCard(
                                 movie = movie,
                                 category = selectedCategory,
-                                streamingRegion = activeFilters.streamingRegion
+                                streamingRegion = activeFilters.streamingRegion,
+                                catalog = catalog
                             ) {
-                                navigationStack.add(movie)
+                                navigationStack.add(WatchlistEntry(movie, selectedCategory))
                             }
                         }
                     }
@@ -2568,19 +2745,20 @@ fun ScreenRouletteScreen(
         } else {
             MovieDetailsScreen(
                 movie = selectedMovie,
-                category = selectedCategory,
-                streamingRegion = activeFilters.streamingRegion,
+                category = selectedTitle.category,
+                streamingRegion = savedCategoryFilters[selectedTitle.category]?.streamingRegion.orEmpty(),
                 padding = innerPadding,
+                catalog = catalog,
                 onBack = { goBack() },
                 isWatchlisted = watchlist.any {
                     it.movie.id == selectedMovie.id &&
-                        it.category == selectedCategory
+                        it.category == selectedTitle.category
                 },
                 onToggleWatchlist = {
-                    toggleWatchlist(selectedMovie, selectedCategory)
+                    toggleWatchlist(selectedMovie, selectedTitle.category)
                 },
                 onMovieSelected = {
-                    navigationStack.add(it)
+                    navigationStack.add(WatchlistEntry(it, selectedTitle.category))
                 }
             )
         }
@@ -2637,10 +2815,11 @@ private fun MoviePoster(
 // Step 42: Compact recommendation cards
 // Step 43: Streaming availability on cards
 @Composable
-private fun MovieCard(
+internal fun MovieCard(
     movie: Movie,
     category: ContentCategory,
     streamingRegion: String,
+    catalog: TitleCatalog,
     onClick: () -> Unit
 ) {
     var availability by remember(
@@ -2709,7 +2888,9 @@ private fun MovieCard(
                 )
 
                 Text(
-                    text = if (category == ContentCategory.TV_SERIES) {
+                    text = if (category == ContentCategory.TV_SERIES && 99 in movie.genreIds) {
+                        "Documentary series • ${movie.year}"
+                    } else if (category == ContentCategory.TV_SERIES) {
                         "TV Series • ${movie.year}"
                     } else if (category == ContentCategory.DOCUMENTARIES) {
                         "Documentary • ${movie.year}"
@@ -2720,34 +2901,13 @@ private fun MovieCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = "★ ${movie.rating}/10",
-                            modifier = Modifier.padding(
-                                horizontal = 8.dp,
-                                vertical = 4.dp
-                            ),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-
-                    if (movie.originalLanguage.isNotBlank()) {
-                        Text(
-                            text = movie.originalLanguage.uppercase(
-                                Locale.ROOT
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                TitleRatings(movie, category, catalog)
+                if (movie.originalLanguage.isNotBlank()) {
+                    Text(
+                        movie.originalLanguage.uppercase(Locale.ROOT),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 Text(
@@ -2784,6 +2944,7 @@ private fun MovieCard(
                     )
                 }
 
+                ShareTitle(movie, category, catalog)
                 Text(
                     text = "View details",
                     style = MaterialTheme.typography.labelMedium,
@@ -2800,6 +2961,7 @@ private fun MovieDetailsScreen(
     category: ContentCategory,
     streamingRegion: String,
     padding: PaddingValues,
+    catalog: TitleCatalog,
     onBack: () -> Unit,
     isWatchlisted: Boolean,
     onToggleWatchlist: () -> Unit,
@@ -2834,36 +2996,30 @@ private fun MovieDetailsScreen(
         }
     }
 
-    var similarMovies by remember(movie.id) {
+    var similarMovies by remember(movie.id, category) {
         mutableStateOf<List<Movie>>(emptyList())
     }
 
-    var imdbInfo by remember(movie.id) {
-        mutableStateOf(ImdbInfo())
-    }
 
-    var similarLoading by remember(movie.id) {
+
+    var similarLoading by remember(movie.id, category) {
         mutableStateOf(true)
     }
 
-    var ratingsLoading by remember(movie.id) {
-        mutableStateOf(true)
-    }
 
-    var similarError by remember(movie.id) {
+
+    var similarError by remember(movie.id, category) {
         mutableStateOf<String?>(null)
     }
 
-    var ratingsError by remember(movie.id) {
-        mutableStateOf<String?>(null)
-    }
 
-    LaunchedEffect(movie.id) {
+
+    LaunchedEffect(movie.id, category, catalog) {
         similarLoading = true
         similarError = null
 
         try {
-            similarMovies = fetchSimilarMovies(movie.id, category)
+            similarMovies = catalog.similar(movie.id, category)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -2871,22 +3027,6 @@ private fun MovieDetailsScreen(
                 e.message ?: "Unable to load similar films"
         } finally {
             similarLoading = false
-        }
-    }
-
-    LaunchedEffect(movie.id) {
-        ratingsLoading = true
-        ratingsError = null
-
-        try {
-            imdbInfo = fetchImdbInfo(movie.id, category)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            ratingsError =
-                e.message ?: "Unable to load ratings"
-        } finally {
-            ratingsLoading = false
         }
     }
 
@@ -2946,7 +3086,7 @@ private fun MovieDetailsScreen(
 
             item {
                 Text(
-                    "${movie.year} • TMDB ${movie.rating}/10"
+                    "Release year: ${movie.year}"
                 )
 
                 Text(
@@ -2955,26 +3095,8 @@ private fun MovieDetailsScreen(
             }
 
             item {
-                if (ratingsLoading) {
-                    Text(
-                        "Loading IMDb and Rotten Tomatoes ratings..."
-                    )
-                } else {
-                    Text("IMDb: ${imdbInfo.imdbRating}/10")
-
-                    Text(
-                        "Rotten Tomatoes: " +
-                                imdbInfo.rottenTomatoes
-                    )
-
-                    ratingsError?.let {
-                        Text(
-                            "Ratings unavailable: $it",
-                            color = MaterialTheme
-                                .colorScheme.error
-                        )
-                    }
-                }
+                TitleRatings(movie, category, catalog)
+                ShareTitle(movie, category, catalog)
             }
 
             item {
@@ -3051,7 +3173,8 @@ private fun MovieDetailsScreen(
                     MovieCard(
                         movie = similar,
                         category = category,
-                        streamingRegion = streamingRegion
+                        streamingRegion = streamingRegion,
+                        catalog = catalog
                     ) {
                         onMovieSelected(similar)
                     }
