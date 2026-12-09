@@ -77,7 +77,7 @@ class TitleFeaturesTest {
         compose.onNodeWithText("IMDb: 7.8/10").assertIsDisplayed()
         compose.onNodeWithText("Rotten Tomatoes: 92%").assertIsDisplayed()
         compose.onNodeWithText("Fixture Premiere").performClick()
-        compose.onNodeWithText("Save to Watchlist").assertIsDisplayed()
+        compose.onNodeWithText("♡ Favorite").assertIsDisplayed()
         compose.onNodeWithText("← Back").performClick()
         compose.onNodeWithText("Fixture Premiere").assertIsDisplayed()
         compose.onNodeWithText("← Back to recommendations").performClick()
@@ -102,7 +102,8 @@ class TitleFeaturesTest {
             compose.onNodeWithText("$quantity").performClick()
             compose.onNodeWithText("Back").performClick()
             compose.onNodeWithContentDescription("Spin for new recommendations").performClick()
-            compose.onNodeWithText(if (quantity == 1) "1 / 1" else "1 of $quantity").assertIsDisplayed()
+            compose.onNodeWithText("$quantity picks").assertIsDisplayed()
+            assertEquals(quantity, compose.onAllNodesWithText("Roulette title", substring = true).fetchSemanticsNodes().size)
             assertEquals(quantity, preferences.getInt("spin_quantity", 0))
             compose.onNodeWithText("← Back").performClick()
         }
@@ -180,5 +181,28 @@ class TitleFeaturesTest {
         compose.runOnIdle {
             assertTrue(catalog.calls.last().second.rRatedOnly)
         }
+    }
+
+    @Test
+    fun resultsShowAllPicksAndDetailsIncludeTrailerFavoriteAndShare() {
+        val context = IsolatedSettings(compose.activity)
+        val preferences = context.getSharedPreferences("screenroulette_settings", Context.MODE_PRIVATE)
+        preferences.edit().clear().commit()
+        preferences.edit().putInt("spin_quantity", 5).commit()
+        val catalog = FixtureCatalog()
+        compose.setContent {
+            CompositionLocalProvider(LocalContext provides context) {
+                MaterialTheme { ScreenRouletteScreen(AppearanceMode.DARK, {}, catalog) }
+            }
+        }
+        compose.onNodeWithContentDescription("Spin for new recommendations").performClick()
+        compose.onNodeWithText("5 picks").assertIsDisplayed()
+        assertEquals(5, compose.onAllNodesWithText("Roulette title", substring = true).fetchSemanticsNodes().size)
+        compose.onAllNodesWithText("Roulette title", substring = true)[0].performClick()
+        compose.onNodeWithText("Synopsis").assertIsDisplayed()
+        compose.onNodeWithText("TMDB: 8.1/10").assertIsDisplayed()
+        compose.onNodeWithText("♡ Favorite").assertIsDisplayed()
+        compose.onNodeWithText("Share").assertIsDisplayed()
+        compose.onNodeWithText("▶ Trailer").assertIsDisplayed()
     }
 }

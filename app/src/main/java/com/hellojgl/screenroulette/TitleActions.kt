@@ -2,6 +2,8 @@ package com.hellojgl.screenroulette
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -27,6 +29,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
@@ -43,12 +47,21 @@ private fun openShareSheet(context: Context, text: String) {
 }
 
 @Composable
-internal fun ShareTitle(movie: Movie, category: ContentCategory, catalog: TitleCatalog) {
+internal fun ShareTitle(
+    movie: Movie,
+    category: ContentCategory,
+    catalog: TitleCatalog,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     var open by remember(movie.id, category) { mutableStateOf(false) }
     var links by remember(movie.id, category) { mutableStateOf<TitleLinks?>(null) }
     var failed by remember(movie.id, category) { mutableStateOf(false) }
-    TextButton(onClick = { failed = false; open = true }) { Text("Share") }
+    TextButton(
+        onClick = { failed = false; open = true },
+        modifier = modifier.semantics { contentDescription = "Share ${movie.title}" }
+    ) { Text(if (compact) "↗" else "Share") }
 
     if (!open) return
     LaunchedEffect(movie.id, category, catalog) {
@@ -87,6 +100,45 @@ internal fun ShareTitle(movie: Movie, category: ContentCategory, catalog: TitleC
         },
         confirmButton = { TextButton(onClick = { open = false }) { Text("Close") } }
     )
+}
+
+@Composable
+internal fun TrailerTitle(
+    movie: Movie,
+    category: ContentCategory,
+    catalog: TitleCatalog,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var requestId by remember(movie.id, category) { mutableStateOf(0) }
+    var loading by remember(movie.id, category) { mutableStateOf(false) }
+    LaunchedEffect(movie.id, category, catalog, requestId) {
+        if (requestId == 0) return@LaunchedEffect
+        loading = true
+        val trailerUrl = try {
+            catalog.links(movie.id, category).trailer
+                ?: "https://www.youtube.com/results?search_query=${Uri.encode("${movie.title} ${movie.year} official trailer")}"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            "https://www.youtube.com/results?search_query=${Uri.encode("${movie.title} ${movie.year} official trailer")}"
+        }
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trailerUrl)))
+        } catch (_: Exception) {
+            Toast.makeText(context, "No app is available to open the trailer", Toast.LENGTH_SHORT).show()
+        } finally {
+            loading = false
+        }
+    }
+    TextButton(
+        enabled = !loading,
+        onClick = { requestId++ },
+        modifier = modifier.semantics { contentDescription = "Watch trailer for ${movie.title}" }
+    ) {
+        Text(if (loading) "…" else if (compact) "▶" else "▶ Trailer")
+    }
 }
 
 @Composable

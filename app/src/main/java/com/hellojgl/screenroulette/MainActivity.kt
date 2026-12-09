@@ -1603,7 +1603,6 @@ internal fun ScreenRouletteScreen(
         mutableStateOf(false)
     }
     var spinScreenOpen by remember { mutableStateOf(false) }
-    var spinPage by remember { mutableIntStateOf(0) }
 
     var recommendations by remember {
         mutableStateOf<List<Movie>>(emptyList())
@@ -1831,14 +1830,14 @@ internal fun ScreenRouletteScreen(
             SpinResultsScreen(
                 movies = recommendations,
                 category = selectedCategory,
-                currentPage = spinPage,
                 loading = loading,
                 error = error,
-                streamingRegion = activeFilters.streamingRegion,
                 catalog = catalog,
                 padding = innerPadding,
+                isFavorite = { movie -> watchlist.any { it.movie.id == movie.id && it.category == selectedCategory } },
+                onToggleFavorite = { movie -> toggleWatchlist(movie, selectedCategory) },
                 onBack = { spinScreenOpen = false },
-                onPageChange = { spinPage = it },
+                onSpinAgain = { rollNumber++ },
                 onMovieSelected = { navigationStack.add(WatchlistEntry(it, selectedCategory)) }
             )
         } else if (selectedMovie == null && showWatchlist) {
@@ -2706,7 +2705,6 @@ internal fun ScreenRouletteScreen(
                 Button(
                         // SCREENROULETTE_ACCESSIBILITY_STEP25
                         onClick = {
-                            spinPage = 0
                             spinScreenOpen = true
                             rollNumber++
                         },
@@ -2761,7 +2759,6 @@ internal fun ScreenRouletteScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                spinPage = 0
                                 spinScreenOpen = true
                             },
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -3001,174 +2998,156 @@ internal fun MovieCard(
 }
 
 @Composable
-private fun SpinResultsScreen(
-    movies: List<Movie>,
+private fun MovieResultTile(
+    movie: Movie,
     category: ContentCategory,
-    currentPage: Int,
-    loading: Boolean,
-    error: String?,
-    streamingRegion: String,
     catalog: TitleCatalog,
-    padding: PaddingValues,
-    onBack: () -> Unit,
-    onPageChange: (Int) -> Unit,
-    onMovieSelected: (Movie) -> Unit
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onMovieSelected: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val movie = movies.getOrNull(currentPage)
-    var streamingInfo by remember(movie?.id, category, streamingRegion) {
-        mutableStateOf<String?>(null)
-    }
-    LaunchedEffect(movie?.id, category, streamingRegion) {
-        streamingInfo = null
-        if (movie != null && streamingRegion.isNotBlank()) {
-            streamingInfo = try {
-                val availability = fetchStreamingAvailability(movie.id, category, streamingRegion)
-                availability.subscription.takeIf { it.isNotEmpty() }
-                    ?.joinToString(", ")?.let { "Streaming: $it" }
-                    ?: "No streaming information reported"
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                "Streaming information unavailable"
-            }
-        }
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF09090B))
-            .padding(padding)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+    Card(modifier = modifier) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(5.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            TextButton(onClick = onBack) { Text("← Back") }
-            Spacer(Modifier.weight(1f))
-            Text(
-                if (movies.isNotEmpty()) "${currentPage + 1} / ${movies.size}" else "YOUR PICKS",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.width(12.dp))
-        }
-        Box(Modifier.fillMaxWidth().height(3.dp).background(MaterialTheme.colorScheme.primary))
-        AnimatedContent(
-            targetState = movie,
-            modifier = Modifier.weight(1f),
-            transitionSpec = {
-                (fadeIn(tween(420)) + slideInHorizontally(tween(420)) { it / 7 }) togetherWith
-                    fadeOut(tween(180))
-            },
-            label = "spin-film-reveal"
-        ) { revealedMovie ->
-            if (revealedMovie != null) {
-                Box(Modifier.fillMaxSize()) {
-                    MoviePoster(
-                        movie = revealedMovie,
-                        modifier = Modifier.fillMaxSize(),
-                        large = true
-                    )
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color(0x18000000),
-                                        Color(0x4D000000),
-                                        Color(0xF5000000)
-                                    )
-                                )
-                            )
-                    )
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .padding(horizontal = 22.dp, vertical = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            "${category.name.replace('_', ' ')}  •  ${revealedMovie.year}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                        Text(
-                            revealedMovie.title,
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = Color.White
-                        )
-                        TitleRatings(
-                            revealedMovie,
-                            category,
-                            catalog,
-                            color = Color.White
-                        )
-                        Text(
-                            revealedMovie.overview.ifBlank { "A title selected for your next movie night." },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFE6E1E1),
-                            maxLines = 4,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                        )
-                        streamingInfo?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = Color.White)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = { onMovieSelected(revealedMovie) },
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Details") }
-                            ShareTitle(revealedMovie, category, catalog)
-                        }
-                    }
+            Row(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.width(52.dp).fillMaxHeight().clickable(onClick = onMovieSelected)
+                ) {
+                    MoviePoster(movie, Modifier.fillMaxSize(), large = true)
                 }
-            } else {
                 Column(
-                    modifier = Modifier.fillMaxSize().padding(28.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.weight(1f).fillMaxHeight().clickable(onClick = onMovieSelected),
                     verticalArrangement = Arrangement.Center
                 ) {
-                    if (loading) RouletteLoadingIndicator()
-                    Spacer(Modifier.height(18.dp))
                     Text(
-                        if (loading) "The roulette is choosing…" else error ?: "No films to show",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = Color.White
+                        movie.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
-                    if (!loading) {
-                        Spacer(Modifier.height(18.dp))
-                        TextButton(onClick = onBack) { Text("Back to home") }
-                    }
+                    Text("${movie.year}  •  ${ratingOutOfTen(movie.rating)}", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    Text("Details →", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary)
                 }
             }
-        }
-        if (movies.size > 1) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF111113))
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                OutlinedButton(
-                    onClick = { onPageChange((currentPage - 1).coerceAtLeast(0)) },
-                    enabled = currentPage > 0
-                ) { Text("Previous") }
-                Text("${currentPage + 1} of ${movies.size}", color = Color.White)
-                Button(
-                    onClick = { onPageChange((currentPage + 1).coerceAtMost(movies.lastIndex)) },
-                    enabled = currentPage < movies.lastIndex
-                ) { Text("Next") }
+                TrailerTitle(movie, category, catalog, compact = true, modifier = Modifier.weight(1f))
+                TextButton(
+                    onClick = onToggleFavorite,
+                    modifier = Modifier.weight(1f).semantics {
+                        contentDescription = if (isFavorite) "Remove ${movie.title} from favorites" else "Add ${movie.title} to favorites"
+                    }
+                ) {
+                    Text(if (isFavorite) "♥" else "♡", color = MaterialTheme.colorScheme.primary)
+                }
+                ShareTitle(movie, category, catalog, compact = true, modifier = Modifier.weight(1f))
             }
         }
     }
 }
 
+@Composable
+private fun SpinResultsScreen(
+    movies: List<Movie>,
+    category: ContentCategory,
+    loading: Boolean,
+    error: String?,
+    catalog: TitleCatalog,
+    padding: PaddingValues,
+    isFavorite: (Movie) -> Boolean,
+    onToggleFavorite: (Movie) -> Unit,
+    onBack: () -> Unit,
+    onSpinAgain: () -> Unit,
+    onMovieSelected: (Movie) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().background(Color(0xFF09090B)).padding(padding).padding(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = onBack) { Text("← Back") }
+            Spacer(Modifier.weight(1f))
+            Text("${movies.size} picks", style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground)
+            Spacer(Modifier.width(8.dp))
+        }
+        Box(Modifier.fillMaxWidth().height(3.dp).background(MaterialTheme.colorScheme.primary))
+        if (movies.isEmpty()) {
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                if (loading) RouletteLoadingIndicator()
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    if (loading) "The roulette is choosing…" else error ?: "No picks to show",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color.White
+                )
+                if (!loading) TextButton(onClick = onBack) { Text("Back to home") }
+            }
+        } else {
+            AnimatedContent(
+                targetState = movies,
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                transitionSpec = {
+                    (fadeIn(tween(380)) + slideInHorizontally(tween(380)) { it / 10 }) togetherWith fadeOut(tween(160))
+                },
+                label = "spin-results-grid"
+            ) { picks ->
+                val rows = picks.chunked(2)
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    rows.forEach { rowPicks ->
+                        Row(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            rowPicks.forEach { movie ->
+                                MovieResultTile(
+                                    movie = movie,
+                                    category = category,
+                                    catalog = catalog,
+                                    isFavorite = isFavorite(movie),
+                                    onToggleFavorite = { onToggleFavorite(movie) },
+                                    onMovieSelected = { onMovieSelected(movie) },
+                                    modifier = Modifier.weight(1f).fillMaxHeight()
+                                )
+                            }
+                            if (rowPicks.size == 1 && picks.size > 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Tap a title for synopsis and ratings", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Button(onClick = onSpinAgain) { Text("Spin again") }
+            }
+        }
+    }
+}
 @Composable
 private fun MovieDetailsScreen(
     movie: Movie,
@@ -3274,26 +3253,11 @@ private fun MovieDetailsScreen(
             }
 
             item {
-                Button(
-                    onClick = onToggleWatchlist,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        if (isWatchlisted) {
-                            "Remove from Watchlist"
-                        } else {
-                            "Save to Watchlist"
-                        }
-                    )
-                }
-            }
-
-            item {
                 MoviePoster(
                     movie = movie,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(320.dp),
+                        .height(220.dp),
                     large = true
                 )
             }
@@ -3310,7 +3274,34 @@ private fun MovieDetailsScreen(
 
             item {
                 TitleRatings(movie, category, catalog)
-                ShareTitle(movie, category, catalog)
+            }
+
+            item {
+                Text("Synopsis", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    movie.overview.ifBlank { "No synopsis available." },
+                    maxLines = 6,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+            }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TextButton(
+                        onClick = onToggleWatchlist,
+                        modifier = Modifier.weight(1f).semantics {
+                            contentDescription = if (isWatchlisted) "Remove ${movie.title} from favorites" else "Add ${movie.title} to favorites"
+                        }
+                    ) {
+                        Text(if (isWatchlisted) "♥ Saved" else "♡ Favorite")
+                    }
+                    ShareTitle(movie, category, catalog, modifier = Modifier.weight(1f))
+                    TrailerTitle(movie, category, catalog, modifier = Modifier.weight(1.15f))
+                }
             }
 
             item {
@@ -3340,21 +3331,6 @@ private fun MovieDetailsScreen(
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
-            }
-
-            item {
-                Text(
-                    "Synopsis",
-                    style = MaterialTheme.typography.titleLarge
-                )
-
-                Spacer(Modifier.height(8.dp))
-
-                Text(
-                    movie.overview.ifBlank {
-                        "No synopsis available."
-                    }
-                )
             }
 
             item {
