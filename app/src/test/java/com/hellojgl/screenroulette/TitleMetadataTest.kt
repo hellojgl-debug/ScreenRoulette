@@ -26,6 +26,17 @@ class TitleMetadataTest {
     }
 
     @Test
+    fun onlyUsCertificationRMatchesRRatedFilter() {
+        assertTrue(hasUsRCertification(listOf("US" to listOf("R"))))
+        assertFalse(hasUsRCertification(listOf("US" to listOf("PG-13"))))
+        assertFalse(hasUsRCertification(listOf("ZA" to listOf("R"))))
+
+        val rOnly = MovieFilters(emptySet(), false, 1990, 2026, rRatedOnly = true)
+        assertTrue(movieMatchesFilters(movie.copy(isRatedR = true), rOnly))
+        assertFalse(movieMatchesFilters(movie, rOnly))
+    }
+
+    @Test
     fun shareChoicesIncludeTheTitleYearAndOnlyRequestedLinks() {
         val links = TitleLinks("https://www.imdb.com/title/tt1234567/", "https://www.youtube.com/watch?v=12345678901")
         assertEquals("Example (2024)\n${links.imdb}", shareText(movie, links, ShareChoice.IMDB))

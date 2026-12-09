@@ -158,4 +158,24 @@ class TitleFeaturesTest {
         """.trimIndent())
         assertEquals(FilmClassification.entries.toSet(), filmClassifications(details))
     }
+
+    @Test
+    fun showFiltersOpensFullPageAndAppliesUsRRating() {
+        val context = IsolatedSettings(compose.activity)
+        context.getSharedPreferences("screenroulette_settings", Context.MODE_PRIVATE)
+            .edit().clear().commit()
+        val catalog = FixtureCatalog()
+        compose.setContent {
+            CompositionLocalProvider(LocalContext provides context) {
+                MaterialTheme { ScreenRouletteScreen(AppearanceMode.DARK, {}, catalog) }
+            }
+        }
+        compose.onNodeWithText("Show Filters").performClick()
+        compose.onNodeWithText("Discovery Filters").assertIsDisplayed()
+        compose.onNodeWithText("R-rated only").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Apply Filters").performClick()
+        compose.runOnIdle {
+            assertTrue(catalog.calls.last().second.rRatedOnly)
+        }
+    }
 }

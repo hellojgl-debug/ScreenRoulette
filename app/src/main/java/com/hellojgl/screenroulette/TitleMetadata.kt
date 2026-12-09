@@ -52,6 +52,27 @@ internal fun filmClassifications(details: JSONObject): Set<FilmClassification> {
     return classifyFilm(details.optLong("revenue"), premiereNotes, tags)
 }
 
+internal fun hasUsRRating(details: JSONObject): Boolean {
+    val countries = details.optJSONObject("release_dates")?.optJSONArray("results")
+    val evidence = buildList {
+        for (index in 0 until (countries?.length() ?: 0)) {
+            val country = countries?.optJSONObject(index) ?: continue
+            val releases = country.optJSONArray("release_dates")
+            val certifications = (0 until (releases?.length() ?: 0)).mapNotNull { releaseIndex ->
+                releases?.optJSONObject(releaseIndex)?.optString("certification")
+            }
+            add(country.optString("iso_3166_1") to certifications)
+        }
+    }
+    return hasUsRCertification(evidence)
+}
+
+internal fun hasUsRCertification(countries: List<Pair<String, List<String>>>): Boolean {
+    return countries.any { (country, certifications) ->
+        country == "US" && certifications.any { it.trim().equals("R", ignoreCase = true) }
+    }
+}
+
 internal val spinQuantities = listOf(1, 3, 5, 10)
 internal const val defaultSpinQuantity = 5
 internal fun validSpinQuantity(quantity: Int): Int =

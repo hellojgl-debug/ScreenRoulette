@@ -29,6 +29,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
@@ -133,7 +135,8 @@ data class Movie(
     val posterPath: String?,
     val genreIds: Set<Int>,
     val originalLanguage: String = "",
-    val classifications: Set<FilmClassification> = emptySet()
+    val classifications: Set<FilmClassification> = emptySet(),
+    val isRatedR: Boolean = false
 )
 
 // Step 46: Persistent Watchlist
@@ -231,7 +234,8 @@ data class MovieFilters(
     val originalLanguageFilter: String = "all",
     val streamingRegion: String = "",
     val streamingProviderId: Int = 0,
-    val filmClassifications: Set<FilmClassification> = emptySet()
+    val filmClassifications: Set<FilmClassification> = emptySet(),
+    val rRatedOnly: Boolean = false
 )
 
 private val movieGenres = listOf(
@@ -299,6 +303,7 @@ private fun saveCategoryFilters(
         put("streamingRegion", filters.streamingRegion)
         put("streamingProviderId", filters.streamingProviderId)
         put("filmClassifications", JSONArray(filters.filmClassifications.map { it.name }.sorted()))
+        put("rRatedOnly", filters.rRatedOnly)
     }
 
     context.getSharedPreferences(
@@ -366,7 +371,8 @@ private fun loadCategoryFilters(
                 (0 until (values?.length() ?: 0)).mapNotNull { index ->
                     FilmClassification.entries.firstOrNull { it.name == values?.optString(index) }
                 }.toSet()
-            } else emptySet()
+            } else emptySet(),
+            rRatedOnly = category == ContentCategory.FILMS && data.optBoolean("rRatedOnly", false)
         )
     }.getOrDefault(fallback)
 }
@@ -500,7 +506,8 @@ private fun activeFilterLabel(filters: MovieFilters): String {
             (if (filters.streamingProviderId > 0) " | Streaming provider selected" else "") +
             (if (filters.filmClassifications.isNotEmpty()) {
                 filters.filmClassifications.joinToString(prefix = " | ", separator = " or ") { it.label }
-            } else "")
+            } else "") +
+            (if (filters.rRatedOnly) " | US R-rated films" else "")
 }
 
 private suspend fun tmdbRequest(
@@ -733,10 +740,12 @@ private suspend fun fetchCategoryRecommendations(
         matchAll = if (
             category == ContentCategory.DOCUMENTARIES
         ) false else filters.matchAll,
-        filmClassifications = if (category == ContentCategory.FILMS) filters.filmClassifications else emptySet()
+        filmClassifications = if (category == ContentCategory.FILMS) filters.filmClassifications else emptySet(),
+        rRatedOnly = category == ContentCategory.FILMS && filters.rRatedOnly
     )
     val selectedFilmTypes = effectiveFilters.filmClassifications
-    val baseFilters = effectiveFilters.copy(filmClassifications = emptySet())
+    val needsMovieMetadata = selectedFilmTypes.isNotEmpty() || effectiveFilters.rRatedOnly
+    val baseFilters = effectiveFilters.copy(filmClassifications = emptySet(), rRatedOnly = false)
 
     val parameters = mutableMapOf(
         "language" to "en-US",
@@ -751,6 +760,11 @@ private suspend fun fetchCategoryRecommendations(
     if (filters.minRating > 0.0) {
         parameters["vote_average.gte"] =
             filters.minRating.toString()
+    }
+
+    if (effectiveFilters.rRatedOnly) {
+        parameters["certification_country"] = "US"
+        parameters["certification"] = "R"
     }
 
     if (filters.streamingRegion.isNotBlank() &&
@@ -827,7 +841,10 @@ private suspend fun fetchCategoryRecommendations(
                             val metadata = tmdbRequest(
                                 "movie/${movie.id}", mapOf("append_to_response" to "release_dates,keywords")
                             )
-                            movie.copy(classifications = filmClassifications(metadata))
+                            movie.copy(
+                                classifications = filmClassifications(metadata),
+                                isRatedR = hasUsRRating(metadata)
+                            )
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -835,7 +852,8 @@ private suspend fun fetchCategoryRecommendations(
                         }
                     }
                 }.awaitAll().filterNotNull().filter {
-                    filmMatchesClassifications(it.classifications, selectedFilmTypes)
+                    filmMatchesClassifications(it.classifications, selectedFilmTypes) &&
+                        (!effectiveFilters.rRatedOnly || it.isRatedR)
                 }.let(candidates::addAll)
             }
         }
@@ -851,7 +869,7 @@ private suspend fun fetchCategoryRecommendations(
                 title.id !in candidateIds &&
                 movieMatchesFilters(title, baseFilters)
             ) {
-                if (selectedFilmTypes.isEmpty()) candidates.add(title)
+                if (!needsMovieMetadata) candidates.add(title)
                 else pendingClassification.add(title)
                 candidateIds.add(title.id)
             }
@@ -1517,6 +1535,7 @@ internal fun ScreenRouletteScreen(
         mutableStateOf(initialFilters.genreIds)
     }
     var selectedFilmTypes by remember { mutableStateOf(initialFilters.filmClassifications) }
+    var rRatedOnly by remember { mutableStateOf(initialFilters.rRatedOnly) }
     val settings = remember(context) {
         context.getSharedPreferences("screenroulette_settings", Context.MODE_PRIVATE)
     }
@@ -1665,9 +1684,10 @@ internal fun ScreenRouletteScreen(
     }
 
     BackHandler(
-        enabled = navigationStack.isNotEmpty() || showWatchlist || showSearch
+        enabled = filtersExpanded || navigationStack.isNotEmpty() || showWatchlist || showSearch
     ) {
         when {
+            filtersExpanded -> filtersExpanded = false
             navigationStack.isNotEmpty() -> goBack()
             showSearch -> closeSearch()
             else -> showWatchlist = false
@@ -1992,6 +2012,7 @@ internal fun ScreenRouletteScreen(
                                         selectedGenres =
                                             restored.genreIds
                                         selectedFilmTypes = restored.filmClassifications
+                                        rRatedOnly = restored.rRatedOnly
                                         matchAll = restored.matchAll
                                         minimumRating =
                                             restored.minRating.toFloat()
@@ -2034,6 +2055,7 @@ internal fun ScreenRouletteScreen(
                                         selectedGenres =
                                             restored.genreIds
                                         selectedFilmTypes = restored.filmClassifications
+                                        rRatedOnly = restored.rRatedOnly
                                         matchAll = restored.matchAll
                                         minimumRating =
                                             restored.minRating.toFloat()
@@ -2143,24 +2165,44 @@ internal fun ScreenRouletteScreen(
 
                 OutlinedButton(
                     onClick = {
-                        filtersExpanded = !filtersExpanded
+                        filtersExpanded = true
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        if (filtersExpanded) {
-                            "Hide Filters"
-                        } else {
-                            "Show Filters"
-                        }
-                    )
+                    Text("Show Filters")
                 }
 
                 if (filtersExpanded) {
+                    Dialog(
+                        onDismissRequest = { filtersExpanded = false },
+                        properties = DialogProperties(usePlatformDefaultWidth = false)
+                    ) {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.background
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(onClick = { filtersExpanded = false }) {
+                                        Text("Back")
+                                    }
+                                    Text(
+                                        "Discovery Filters",
+                                        style = MaterialTheme.typography.titleLarge
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f, fill = false),
+                            .weight(1f),
                         verticalArrangement =
                             Arrangement.spacedBy(8.dp)
                     ) {
@@ -2186,6 +2228,25 @@ internal fun ScreenRouletteScreen(
                                                 modifier = Modifier.weight(1f)
                                             )
                                         }
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { rRatedOnly = !rRatedOnly },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = rRatedOnly,
+                                        onCheckedChange = { rRatedOnly = it }
+                                    )
+                                    Column {
+                                        Text("R-rated only")
+                                        Text(
+                                            "Uses the US MPAA R certification from TMDB.",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
                                     }
                                 }
                             }
@@ -2542,6 +2603,7 @@ internal fun ScreenRouletteScreen(
 
                                 selectedGenres = reset.genreIds
                                 selectedFilmTypes = reset.filmClassifications
+                                rRatedOnly = reset.rRatedOnly
                                 matchAll = reset.matchAll
                                 startYearText = reset.startYear.toString()
                                 endYearText = reset.endYear.toString()
@@ -2610,7 +2672,8 @@ internal fun ScreenRouletteScreen(
                                         streamingProviderId = streamingProviderId,
                                         filmClassifications = if (selectedCategory == ContentCategory.FILMS) {
                                             selectedFilmTypes
-                                        } else emptySet()
+                                        } else emptySet(),
+                                        rRatedOnly = selectedCategory == ContentCategory.FILMS && rRatedOnly
                                     )
 
                                     savedCategoryFilters[selectedCategory] =
@@ -2645,6 +2708,9 @@ internal fun ScreenRouletteScreen(
                             )
                         ) {
                             Text("Apply Filters")
+                        }
+                    }
+                            }
                         }
                     }
                 }
